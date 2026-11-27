@@ -152,7 +152,7 @@ changed = (price_diff != 0)[price_diff.notna()]
 share_changing = changed.groupby(fs_sorted.loc[changed.index, 'month']).mean() * 100
 
 axes[1].hist(share_changing, bins=np.arange(0, max(35, share_changing.max()) + 1, 1), density=True, **STEP)
-axes[1].set_xlim(0, 40)
+axes[1].set_xlim(0, max(40, share_changing.max() + 2))  # paper's 0-40 unless the run goes beyond it
 axes[1].set_ylim(bottom=0)
 axes[1].set_xlabel('Firms Changing Price (in %)')
 axes[1].set_ylabel('Probability Density Function')

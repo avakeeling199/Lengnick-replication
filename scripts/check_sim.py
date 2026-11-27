@@ -65,8 +65,9 @@ def window_stats(snap, run, lo, hi, args):
 
 def check_folder(folder, args):
     snap = pd.read_csv(os.path.join(folder, "snap.csv"))
-    run = pd.read_csv(os.path.join(folder, "run.csv"), index_col=0)
-    run["month"] = run.index
+    # run.csv has one row per DAY (21 per month): keep the last day of each month
+    run = pd.read_csv(os.path.join(folder, "run.csv"), index_col=0).iloc[20::21].copy()
+    run["month"] = range(1, len(run) + 1)
 
     snap = snap.sort_values(["firm_id", "month"])
     snap["mc"] = snap.wage / (21 * args.ld)
