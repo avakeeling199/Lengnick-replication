@@ -9,6 +9,16 @@ Panels (monthly values by default; --smooth N plots a rolling mean over N months
   price spread (CV)                standard deviation / mean of firms' prices
   firms understocked (%)           inventory < 0.25 x last month's demand
   workers in the 10 biggest firms  share of all employed workers (10% = all firms equal size)
+  wage                             median across firms, shaded band = 10th to 90th percentile
+  firms whose wage changed (%)     share of firms whose wage differs from last month
+  size of wage changes (%)         |% change| among firms that changed it: median, band up to
+                                   the 90th percentile (the rule's decision moves wages by at most 1.9%)
+  Both wage-change panels include forced cuts: a firm that can't afford its payroll pays what
+  it has and lowers its wage to match for good (Firm.pay_wages), so changes can exceed what the
+  wage decision (rule or LLM) chose. wage_prompts.jsonl has the LLM's own decisions.
+
+Colour = model; line style = which decisions the LLM made (solid prices, dashed wages,
+dotted both), read from the folder name (..._wage, ..._both; GH200 runs end in _gh200).
 
 Works on unfinished runs too (run.csv and snap.csv are rewritten every 100 months).
 
@@ -31,12 +41,24 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "benchmark"))
 from analyse import MODEL_COLOURS, STYLE  # noqa: E402
 
 RULE_COLOUR = "#52514e"
+DECISION_STYLES = {"prices": "-", "wages": "--", "prices + wages": ":"}
 
 
-def run_label(folder):
-    """'.../gemma4_31b_q4_seed33_m7000_noband' -> 'gemma4_31b_q4'; rule runs -> 'rule'"""
+def run_info(folder):
+    """Folder name -> (model, what the LLM decided, legend label).
+
+    '.../gemma4_31b_q4_seed33_m7000_noband'          -> ('gemma4_31b_q4', 'prices', 'gemma4_31b_q4 (prices)')
+    '.../gemma4_31b_q4_seed33_m60_band_wage_gh200'   -> ('gemma4_31b_q4', 'wages', 'gemma4_31b_q4 (wages, GH200)')
+    '.../rule_seed33_m7000'                          -> ('rule', None, 'rule')
+    """
     name = os.path.basename(os.path.normpath(folder))
-    return name.split("_seed")[0]
+    model, rest = (name.split("_seed", 1) + [""])[:2]
+    if model == "rule":
+        return model, None, "rule"
+    tags = rest.split("_")
+    decided = "prices + wages" if "both" in tags else "wages" if "wage" in tags else "prices"
+    extra = ", GH200" if "gh200" in tags else ""
+    return model, decided, f"{model} ({decided}{extra})"
 
 
 def monthly_series(folder, ld, inv_lower, active_only, n_households):
@@ -44,7 +66,9 @@ def monthly_series(folder, ld, inv_lower, active_only, n_households):
     # run.csv has one row per DAY (21 per month): keep the last day of each month
     run = pd.read_csv(os.path.join(folder, "run.csv"), index_col=0).iloc[20::21]
     run.index = range(1, len(run) + 1)
-    snap = pd.read_csv(os.path.join(folder, "snap.csv"))
+    snap = pd.read_csv(os.path.join(folder, "snap.csv")).sort_values(["firm_id", "month"])
+    # each firm's wage change since its previous month (before any filtering, so the gap is one month)
+    snap["wage_pct"] = 100 * snap.groupby("firm_id").wage.pct_change()
     sizes = snap.groupby("month").num_workers   # firm sizes always use every firm
     if active_only:
         # firms with no workers sell nothing; their wage (so marginal cost) keeps falling and
@@ -56,8 +80,17 @@ def monthly_series(folder, ld, inv_lower, active_only, n_households):
     has_demand = snap.demand > 0
     snap["understock"] = np.where(has_demand, snap.inventory < inv_lower * snap.demand, np.nan)
 
+    snap["wage_changed"] = np.where(snap.wage_pct.notna(), snap.wage_pct.abs() > 1e-9, np.nan)
+    moved = snap[snap.wage_changed == 1].assign(size=lambda d: d.wage_pct.abs()).groupby("month")["size"]
+
     g = snap.groupby("month")
     out = pd.DataFrame({
+        "wage_med": g.wage.median(),
+        "wage_p10": g.wage.quantile(0.10),
+        "wage_p90": g.wage.quantile(0.90),
+        "wage_changed": 100 * g.wage_changed.mean(),
+        "wage_change_med": moved.median(),
+        "wage_change_p90": moved.quantile(0.90),
         "ratio_med": g.ratio.median(),
         "ratio_p10": g.ratio.quantile(0.10),
         "ratio_p90": g.ratio.quantile(0.90),
@@ -91,13 +124,19 @@ def main():
               ("below_cost", "Firms priced below cost (%)"),
               ("cv", "Price spread across firms (CV)"),
               ("understock", "Firms understocked (%)"),
-              ("top10_share", "Workers in the 10 biggest firms (%)")]
+              ("top10_share", "Workers in the 10 biggest firms (%)"),
+              ("wage_med", "Wage (median, 10th–90th pct)"),
+              ("wage_changed", "Firms whose wage changed (%), incl. forced cuts"),
+              ("wage_change_med", "Size of wage changes, |%| (median, up to 90th pct), incl. forced cuts")]
+    bands = {"ratio_med": ("ratio_p10", "ratio_p90"), "wage_med": ("wage_p10", "wage_p90"),
+             "wage_change_med": ("wage_change_med", "wage_change_p90")}
 
     with plt.rc_context(STYLE):
-        fig, axes = plt.subplots(3, 2, figsize=(11, 9), sharex=True)
+        fig, axes = plt.subplots(5, 2, figsize=(11, 14), sharex=True)
         for folder in args.folders:
-            label = run_label(folder)
-            colour = RULE_COLOUR if label == "rule" else MODEL_COLOURS.get(label)
+            model, decided, label = run_info(folder)
+            colour = RULE_COLOUR if model == "rule" else MODEL_COLOURS.get(model)
+            style = DECISION_STYLES.get(decided, "-")
             df = monthly_series(folder, args.ld, args.inv_lower, args.active_only, args.n_households)
             print(f"{label}: {int(df.index.max())} months")
             sm = df.rolling(args.smooth, min_periods=1).mean()
@@ -105,21 +144,26 @@ def main():
             lw = 0.6 if args.smooth == 1 else 1.2        # thinner lines for noisy monthly values
 
             for ax, (col, title) in zip(axes.flat, panels):
-                ax.plot(sm.index, sm[col], color=colour, lw=lw, label=label)
-                if col == "ratio_med":
-                    ax.fill_between(sm.index, sm.ratio_p10, sm.ratio_p90, color=colour, alpha=0.15, lw=0)
+                ax.plot(sm.index, sm[col], color=colour, lw=lw, ls=style, label=label)
+                if col in bands:
+                    lo, hi = bands[col]
+                    ax.fill_between(sm.index, sm[lo], sm[hi], color=colour, alpha=0.15, lw=0)
                 ax.set_title(title, loc="left")
 
         axes.flat[0].set_ylim(0, args.unemp_max)
         axes.flat[1].axhline(1, color="#0b0b0b", lw=0.8, ls="--")   # price = cost
         axes.flat[5].axhline(10, color="#0b0b0b", lw=0.8, ls="--")  # all firms equal size
+        axes.flat[8].axhline(1.9, color="#0b0b0b", lw=0.8, ls="--") # the rule's largest wage change
+        axes.flat[8].set_ylim(bottom=0)
+        axes.flat[9].axis("off")
+        axes.flat[7].tick_params(labelbottom=True)   # the panel below it is empty, so label months here
         handles, labels = axes.flat[0].get_legend_handles_labels()
-        leg = fig.legend(handles, labels, loc="upper center", ncol=len(labels))
+        leg = fig.legend(handles, labels, loc="upper center", ncol=min(len(labels), 3))
         for line in leg.get_lines():
             line.set_linewidth(2.5)   # keep legend colours readable when the plotted lines are thin
-        fig.supxlabel("Month" + ("   (price and stock panels: firms with at least one worker)"
+        fig.supxlabel("Month" + ("   (price, stock and wage panels: firms with at least one worker)"
                                  if args.active_only else ""))
-        fig.tight_layout(rect=(0, 0, 1, 0.96))
+        fig.tight_layout(rect=(0, 0, 1, 0.97))
 
         os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
         fig.savefig(args.out)
