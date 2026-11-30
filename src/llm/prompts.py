@@ -198,8 +198,7 @@ WAGE_RESPONSE_INSTRUCTIONS = (
     'If action is "hold", set new_wage equal to the current wage.'
 )
 
-def build_wage_prompt(w_f, open_position, months_full, n_workers=None):
-    """Goal, labour-market facts and the rule's inputs only: no rule, thresholds or advice."""
+def _wage_state(w_f, open_position, months_full, n_workers=None):
     if open_position:
         vacancy = ("- Last month you posted a vacancy and no job seeker accepted it "
                    "at your current wage.\n")
@@ -214,10 +213,37 @@ def build_wage_prompt(w_f, open_position, months_full, n_workers=None):
     )
     if n_workers is not None:
         state += f"- Workers employed: {n_workers}\n"
-    return WAGE_GOAL_AND_MARKET + state + "\n" + WAGE_RESPONSE_INSTRUCTIONS
+    return state
+
+
+def build_wage_prompt(w_f, open_position, months_full, n_workers=None, **_):
+    """Goal, labour-market facts and the rule's inputs only: no rule, thresholds or advice."""
+    return WAGE_GOAL_AND_MARKET + _wage_state(w_f, open_position, months_full, n_workers) \
+        + "\n" + WAGE_RESPONSE_INSTRUCTIONS
+
+def build_wage_prompt_info(w_f, open_position, months_full, firm_workers=None, last_wage_bill=None,
+                           paid_in_full=None, last_profit=None, last_reserve=None,
+                           unemployment=None, **_):
+    """The default prompt plus last month's finances and unemployment: more information, still no rule."""
+    extra = ""
+    if last_wage_bill is not None:
+        extra += f"- Wages paid last month (all workers together): {last_wage_bill:.2f}\n"
+    if paid_in_full is False:
+        extra += ("- Last month you could not afford your full wage bill, so your wage was "
+                  "cut to what you could pay.\n")
+    if last_profit is not None:
+        extra += (f"- Profit last month (money left after wages and your cash reserve, "
+                  f"paid out to the owners): {last_profit:.2f}\n")
+    if last_reserve is not None:
+        extra += f"- Cash reserve held back to pay future wages: {last_reserve:.2f}\n"
+    if unemployment is not None:
+        extra += f"- Unemployment in the economy: {100 * unemployment:.1f}% of workers have no job\n"
+    return (WAGE_GOAL_AND_MARKET + _wage_state(w_f, open_position, months_full, firm_workers)
+            + extra + "\n" + WAGE_RESPONSE_INSTRUCTIONS)
 
 WAGE_PROMPT_BUILDERS = {
     "default": build_wage_prompt,
+    "info": build_wage_prompt_info,
 }
 
 PROMPT_BUILDERS = {

@@ -164,6 +164,10 @@ class Firm(mesa.Agent):
         self.open_position = False #open position boolean so there can be only one 
         #self.n_positions = 10 - dont need this anymore
         self.months_full = 0
+        self.last_wage_bill = None # wages paid last month (for the wage prompt)
+        self.paid_in_full = None # could it afford them? False = forced to wage cut
+        self.last_profit = None # money paid out to owners last month
+        self.last_reserve = None # buffer held back for future wages
         self.demand = 1
         self.to_fire = [] # workers that are being fired next month
         self.i_f_history = deque(maxlen=3)
@@ -186,9 +190,11 @@ class Firm(mesa.Agent):
         self.buffer = 0
         #guard for if 0 work=ers in firm
         if len(self.workers) == 0:
+            self.last_wage_bill, self.paid_in_full = 0.0, True
             return
         l_f = len(self.workers)
         if self.m_f >= self.w_f * l_f:
+            self.last_wage_bill, self.paid_in_full = self.w_f * l_f, True
             for h in self.workers:
                 self.m_f -= self.w_f
                 h.m_h += self.w_f
@@ -196,6 +202,7 @@ class Firm(mesa.Agent):
                 h.income = self.w_f
         else:
             new_wage = self.m_f / l_f
+            self.last_wage_bill, self.paid_in_full = self.m_f, False
             for h in self.workers:
                 self.m_f -= new_wage
                 h.m_h += new_wage
@@ -391,7 +398,12 @@ class LLMFirm(LLMAgent, Firm):
         months_full = self.months_full
 
         build = WAGE_PROMPT_BUILDERS[getattr(self.model, "wage_prompt_variant", "default")]
-        prompt = build(w_f, open_position, months_full)
+        employed = sum(len(f.workers) for f in self.model.firms)
+        prompt = build(w_f, open_position, months_full,
+                        firm_workers=len(self.workers),
+                        last_wage_bill=self.last_wage_bill, paid_in_full=self.paid_in_full,
+                        last_profit=self.last_profit, last_reserve=self.last_reserve,
+                        unemployment=1 - employed / len(self.model.Households))
 
         start = time.perf_counter()
         response = await self.llm.agenerate(prompt, response_format=WAGE_RESPONSE_FORMAT)

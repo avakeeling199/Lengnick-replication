@@ -246,6 +246,9 @@ class LegnickModel(mesa.Model):
                     snapshot['llm_wage_input_open_position'] = w['open_position']
                     snapshot['llm_wage_input_months_full'] = w['months_full']
                 self.firm_snapshots.append(snapshot)
+            for f in self.firms:
+                f.last_profit = f.m_f # left after wages and the buffer: what gets paid out 
+                f.last_reserve = f.buffer
             distribute_all_profits(self)
 
 
