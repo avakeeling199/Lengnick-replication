@@ -31,15 +31,18 @@ def summarise(directory, label, skip_months):
     snap_path = os.path.join(directory, f"{label}_snap.csv")
     if os.path.exists(snap_path):
         snap = pd.read_csv(snap_path)
+        OLD_PRICE_COLS = ("llm_ok", "llm_action", "llm_reasoning", "llm_elapsed",
+                  "llm_input_inventory", "llm_input_demand")
+        snap = snap.rename(columns={c: c.replace("llm_", "llm_pricing_", 1) for c in OLD_PRICE_COLS})
         snap = snap[snap["month"] > skip_months]
-        if "llm_elapsed" in snap.columns:
-            calls = snap["llm_elapsed"].dropna()
+        if "llm_pricing_elapsed" in snap.columns:
+            calls = snap["llm_pricing_elapsed"].dropna()
             row["calls"] = len(calls)
             row["call_s_median"] = calls.median()
             # the slowest call in a month holds up the whole month, so the tail matters
             row["call_s_p95"] = calls.quantile(0.95)
             row["call_s_max"] = calls.max()
-            row["ok_rate"] = snap["llm_ok"].mean()
+            row["ok_rate"] = snap["llm_pricing_ok"].mean()
     return row
 
 

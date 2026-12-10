@@ -231,13 +231,13 @@ class LegnickModel(mesa.Model):
                     'wage': f.w_f, 'inventory': f.i_f, 'demand': f.demand,
                 }
                 if self.pricing_mode == 'llm' and f.price_log:
-                    _, logged_price, reasoning, ok, action, elapsed, input_i_f, input_demand = f.price_log[-1]
-                    snapshot['llm_reasoning'] = reasoning
-                    snapshot['llm_ok'] = ok
-                    snapshot['llm_elapsed'] = elapsed
-                    snapshot['llm_input_inventory'] = input_i_f
-                    snapshot['llm_input_demand'] = input_demand
-                    snapshot['llm_action'] = action
+                    p = f.price_log[-1]
+                    snapshot['llm_pricing_reasoning'] = p['reasoning']
+                    snapshot['llm_pricing_ok'] = p['ok']
+                    snapshot['llm_pricing_elapsed'] = p['elapsed']
+                    snapshot['llm_pricing_input_inventory'] = p['i_f']
+                    snapshot['llm_pricing_input_demand'] = p['demand']
+                    snapshot['llm_pricing_action'] = p['action']
                 if self.wage_mode == "llm" and f.wage_log:
                     w = f.wage_log[-1]
                     snapshot['llm_wage_ok'] = w['ok']

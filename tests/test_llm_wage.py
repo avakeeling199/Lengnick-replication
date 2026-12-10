@@ -7,29 +7,13 @@ contact Ollama; only agenerate would.
 """
 import asyncio
 import json
-from types import SimpleNamespace
 
 import pytest  # type: ignore[import]
 
 from src.agents import LLMFirm
 from src.config import PARAMS
 from src.model import LegnickModel
-
-
-class FakeLLM:
-    """Stands in for SamplingModuleLLM: returns a fixed reply, records prompts, no network."""
-
-    def __init__(self, content):
-        self.content = content
-        self.prompts = []
-
-    async def agenerate(self, prompt, **kwargs):
-        self.prompts.append(prompt)
-        msg = SimpleNamespace(content=self.content)
-        return SimpleNamespace(choices=[SimpleNamespace(message=msg)], usage=None)
-
-    def _build_messages(self, prompt):
-        return [{"role": "user", "content": prompt}]
+from tests.fakes import FakeLLM
 
 
 def reply(action, new_wage):
