@@ -169,7 +169,6 @@ class Firm(mesa.Agent):
         self.i_f_history = deque(maxlen=3)
         self.p_f_history = deque(maxlen=3)
         self.demand_history = deque(maxlen=3) # added histories for the llm prompt
-        self.price_log = [] 
 
     def produce(self, ld):
         """produce goods"""
@@ -336,6 +335,7 @@ class LLMFirm(LLMAgent, Firm):
         #swap in now so that LLMAgent doesnt overwrite
         self.llm = SamplingModuleLLM(llm_model=llm_model, api_base=api_base, temperature=temperature)
         self.wage_log = []
+        self.price_log = []
         self.backend = backend
 
     async def aset_price(self, ld, phi_price_upper, phi_price_lower, phi_emp_upper, phi_emp_lower):
@@ -364,7 +364,8 @@ class LLMFirm(LLMAgent, Firm):
                                         resp_text, field= "new_price", current_value=p_f, 
                                         lowerbar=p_f_lowerbar if band else None,
                                         upperbar=p_f_upperbar if band else None)
-        self.price_log.append((self.model.counter, new_price, reasoning, ok, action, elapsed, i_f, demand))
+        self.price_log.append({"step": self.model.counter, "new_price": new_price, "reasoning": reasoning, 
+                            "ok": ok, "action": action, "elapsed": elapsed, "i_f": i_f, "demand": demand})
         self.demand_history.append(demand)
         self.p_f = new_price
         self.demand = 0
