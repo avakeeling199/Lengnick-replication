@@ -1,6 +1,7 @@
 import mesa
 import statistics
 from src.agents import Household, Firm, arun_firms, LLMFirm
+from src.timing import MonthTimer
 import asyncio
 import time
 
@@ -85,7 +86,7 @@ class LegnickModel(mesa.Model):
         self.psi_quant = psi_quant
         self.pie = pie
         self.pricing_mode = pricing_mode
-        self.timings = []
+        self.timer = MonthTimer()
         self.max_concurrent = max_concurrent
         self.prompt_log = [] if log_prompts else None
         self.prompt_variant = prompt_variant
@@ -137,6 +138,9 @@ class LegnickModel(mesa.Model):
             type_a = self.random.sample(self.firms, 7)
             h.type_a_connections = type_a
 
+    @property
+    def timings(self):
+        return self.timer.rows
 
     def step(self):
         self.counter += 1
@@ -151,39 +155,36 @@ class LegnickModel(mesa.Model):
 
             # beginning of month
             # save time of month start
-            self._month_t0 = time.perf_counter()
+            self.timer.start_month()
             # firms:
             # each decide how to set w_f
-            t_wage = time.perf_counter()
-            if self.wage_mode == "llm":
-                asyncio.run(arun_firms(self.firms, "aset_wage", self.max_concurrent,
-                                        max_change_frac=self.wage_max_change_frac))
-            else:
-                self.agents.select(agent_type =Firm).do("set_wages", gamma=self.gamma, delta=self.delta)
-            self._wage_wall_s = time.perf_counter() - t_wage
-            # set employment demand and fire workers from last month
-            self.agents.select(agent_type=Firm).do("set_employment_and_fire", phi_emp_upper=self.phi_emp_upper, 
-                                                    phi_emp_lower=self.phi_emp_lower)
+            with self.timer.phase("wage"):
+                if self.wage_mode == "llm":
+                    asyncio.run(arun_firms(self.firms, "aset_wage", self.max_concurrent,
+                                            max_change_frac=self.wage_max_change_frac))
+                else:
+                    self.agents.select(agent_type =Firm).do("set_wages", gamma=self.gamma, delta=self.delta)
+                # set employment demand and fire workers from last month
+                self.agents.select(agent_type=Firm).do("set_employment_and_fire", phi_emp_upper=self.phi_emp_upper, 
+                                                        phi_emp_lower=self.phi_emp_lower)
 
             # set prices
-            if self.pricing_mode == "llm":
-                t_price = time.perf_counter()
-                asyncio.run(arun_firms(self.firms, "aset_price", self.max_concurrent, ld=self.ld,
-                                          phi_price_upper=self.phi_price_upper,
-                                          phi_price_lower=self.phi_price_lower,
-                                          phi_emp_upper=self.phi_emp_upper,
-                                          phi_emp_lower=self.phi_emp_lower))
-                self._pricing_wall_s = time.perf_counter() - t_price
-            else:
-                t_price = time.perf_counter()
-                self.agents.select(agent_type=Firm).do("set_prices_rule", phi_price_upper=self.phi_price_upper, 
-                                                        phi_price_lower=self.phi_price_lower, 
-                                                        ld=self.ld,
-                                                        theta=self.theta,
-                                                        phi_emp_upper=self.phi_emp_upper,
-                                                        vartheta=self.vartheta,
-                                                        phi_emp_lower=self.phi_emp_lower)
-                self._pricing_wall_s = time.perf_counter() - t_price
+            with self.timer.phase("pricing"):
+                if self.pricing_mode == "llm":
+                    asyncio.run(arun_firms(self.firms, "aset_price", self.max_concurrent, ld=self.ld,
+                                            phi_price_upper=self.phi_price_upper,
+                                            phi_price_lower=self.phi_price_lower,
+                                            phi_emp_upper=self.phi_emp_upper,
+                                            phi_emp_lower=self.phi_emp_lower))
+                else:
+                    self.agents.select(agent_type=Firm).do("set_prices_rule", phi_price_upper=self.phi_price_upper, 
+                                                            phi_price_lower=self.phi_price_lower, 
+                                                            ld=self.ld,
+                                                            theta=self.theta,
+                                                            phi_emp_upper=self.phi_emp_upper,
+                                                            vartheta=self.vartheta,
+                                                            phi_emp_lower=self.phi_emp_lower)
+
             
             # households:
             # shuffle once, reuse the same order for every procedure this month start 
@@ -254,14 +255,7 @@ class LegnickModel(mesa.Model):
             self.agents.select(agent_type=Household).do("adjust_reservation_wage")
 
             # calc time 
-            month_wall_s = time.perf_counter() - self._month_t0
-            self.timings.append({
-                'month': month_num,
-                'month_wall_s': month_wall_s,
-                'pricing_wall_s': self._pricing_wall_s,
-                'wage_wall_s': self._wage_wall_s,
-                'other_s': month_wall_s - self._pricing_wall_s - self._wage_wall_s
-            })
+            self.timer.end_month(month_num)
 
 
 
