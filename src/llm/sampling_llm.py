@@ -16,6 +16,7 @@ class SamplingModuleLLM(ModuleLLM):
         tool_choice: str = "auto",
         response_format: dict | object | None = None,
         system_prompt: str | None = None,
+        seed: int | None = None,
     ) -> str:
         """
         Asynchronous version of generate() method for parallel LLM calls.
@@ -35,6 +36,8 @@ class SamplingModuleLLM(ModuleLLM):
                     "response_format": response_format,
                     **self.sampling,
                 }
+                if seed is not None:
+                    completion_kwargs["seed"] = seed # vLLM gives this request its own random generator
                 if self.api_base:
                     completion_kwargs["api_base"] = self.api_base
                 response = await acompletion(**completion_kwargs)

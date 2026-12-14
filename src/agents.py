@@ -363,7 +363,8 @@ class LLMFirm(LLMAgent, Firm):
         demand_hist = list(self.demand_history)
 
         start = time.perf_counter()
-        response = await self.llm.agenerate(prompt, response_format=PRICE_RESPONSE_FORMAT)
+        seed = self.model.request_seed(self.unique_id, "price")
+        response = await self.llm.agenerate(prompt, response_format=PRICE_RESPONSE_FORMAT, seed=seed)
         elapsed = time.perf_counter() - start
         resp_text = response.choices[0].message.content
         band = getattr(self.model, "price_band", True)
@@ -386,8 +387,8 @@ class LLMFirm(LLMAgent, Firm):
             "inv_hist": inv_hist, "i_f_lowerbar": i_f_lowerbar, "i_f_upperbar": i_f_upperbar, 
             "p_f_lowerbar": p_f_lowerbar, "p_f_upperbar": p_f_upperbar, "messages": self.llm._build_messages(prompt), 
             "response": resp_text, "new_price": new_price, "ok": ok, "elapsed": elapsed, 
-            "prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens, "prompt_variant": getattr(self.model, 
-            "prompt_variant", "strict"), "price_band": band})
+            "prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens, "prompt_variant": getattr(self.model,
+            "prompt_variant", "strict"), "price_band": band, "seed": seed})
         return new_price, ok
 
     async def aset_wage(self, max_change_frac=0.5):
@@ -406,7 +407,8 @@ class LLMFirm(LLMAgent, Firm):
                         unemployment=1 - employed / len(self.model.Households))
 
         start = time.perf_counter()
-        response = await self.llm.agenerate(prompt, response_format=WAGE_RESPONSE_FORMAT)
+        seed = self.model.request_seed(self.unique_id, "wage")
+        response = await self.llm.agenerate(prompt, response_format=WAGE_RESPONSE_FORMAT, seed=seed)
         elapsed = time.perf_counter() - start
         resp_text = response.choices[0].message.content
 
@@ -434,7 +436,7 @@ class LLMFirm(LLMAgent, Firm):
             "w_f": w_f, "open_position": open_position, "months_full": months_full, "messages": self.llm._build_messages(prompt), 
             "response": resp_text, "new_wage": new_wage, "ok": ok, "action": action, "elapsed": elapsed, 
             "prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens, "prompt_variant": getattr(self.model, 
-            "wage_prompt_variant", "default")})
+            "wage_prompt_variant", "default"), "seed": seed})
 
         return new_wage, ok
 
