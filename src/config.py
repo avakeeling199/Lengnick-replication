@@ -19,7 +19,8 @@ PARAMS = {
     "xi": 0.01, 
     "psi_quant": 0.25, 
     "beta": 5, 
-    "pie": 0.1
+    "pie": 0.1,
+    "res_wage_cut": 0.1
 }
 
 DEFAULT_MONTHS = 7000 # paper: 6000 + 1000 burn-in

@@ -63,7 +63,7 @@ def test_income_above_reservation_wage_raises_it_to_income(model):
     h.type_b_connection = Firm(model)  # employed
     h.w_h, h.income = 10.0, 15
 
-    h.adjust_reservation_wage()
+    h.adjust_reservation_wage(res_wage_cut=0.1)
 
     assert h.w_h == 15.0
 
@@ -73,7 +73,7 @@ def test_income_below_reservation_wage_leaves_it_unchanged(model):
     h.type_b_connection = Firm(model)  # employed
     h.w_h, h.income = 10.0, 5
 
-    h.adjust_reservation_wage()
+    h.adjust_reservation_wage(res_wage_cut=0.1)
 
     assert h.w_h == 10.0
 
@@ -83,7 +83,7 @@ def test_unemployed_reservation_wage_falls_10_percent(model):
     h.type_b_connection = None  # unemployed last month
     h.w_h = 10.0
 
-    h.adjust_reservation_wage()
+    h.adjust_reservation_wage(res_wage_cut=0.1)
 
     assert h.w_h == pytest.approx(10.0 * 0.9)
 

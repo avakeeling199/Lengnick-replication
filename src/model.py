@@ -1,8 +1,9 @@
 import mesa
 import statistics
-from src.agents import Household, Firm, arun_firms, LLMFirm
-import asyncio
-import time
+from src.agents import Household, Firm, LLMFirm
+from src.timing import MonthTimer
+from src.decisions.price import PriceDecision
+from src.decisions.wage import WageDecision
 
 def distribute_all_profits(model):
     profits = sum(f.m_f for f in model.firms)
@@ -62,7 +63,7 @@ class LegnickModel(mesa.Model):
     def __init__(self, n_households, n_firms, seed, alpha, n, ld, chi, gamma, delta, phi_emp_upper, phi_emp_lower, phi_price_lower, 
                 phi_price_upper, vartheta, theta, psi_price, xi, psi_quant, beta, pie, pricing_mode, llm_model=None, llm_api_base=None, 
                 llm_temperature=0.3, llm_backend="direct", max_concurrent=12, log_prompts=False, prompt_variant="strict", price_band=True,
-                wage_mode="rule", wage_max_change_frac=0.5, wage_prompt_variant="default", log_wage_prompts=False):
+                wage_mode="rule", wage_max_change_frac=0.5, wage_prompt_variant="default", log_wage_prompts=False, res_wage_cut=0.1):
         super().__init__(rng=seed)
         self.n_households = n_households
         self.n_firms = n_firms
@@ -85,7 +86,7 @@ class LegnickModel(mesa.Model):
         self.psi_quant = psi_quant
         self.pie = pie
         self.pricing_mode = pricing_mode
-        self.timings = []
+        self.timer = MonthTimer()
         self.max_concurrent = max_concurrent
         self.prompt_log = [] if log_prompts else None
         self.prompt_variant = prompt_variant
@@ -94,12 +95,13 @@ class LegnickModel(mesa.Model):
         self.wage_max_change_frac = wage_max_change_frac
         self.wage_prompt_variant = wage_prompt_variant
         self.wage_prompt_log = [] if log_wage_prompts else None
+        self.res_wage_cut = res_wage_cut
 
         if "llm" in (pricing_mode, wage_mode) and llm_model is None: 
             raise ValueError("pricing_mode or wage_mode = 'llm' requires llm_model (e.g. 'ollama/llama3.2:3b')")
 
-        if wage_mode not in ("rule", "llm"):
-            raise ValueError(f"unknown wage_mode {wage_mode!r}")
+        self.decisions = {"wage": WageDecision(wage_mode),
+                          "pricing": PriceDecision(pricing_mode)}
         # data collection
         self.datacollector = mesa.DataCollector(
         model_reporters={
@@ -119,7 +121,7 @@ class LegnickModel(mesa.Model):
 
         # create agents
         Household.create_agents(model=self, n=n_households)
-        if pricing_mode == "llm" or wage_mode == "llm":
+        if any(d.mode == "llm" for d in self.decisions.values()):
             LLMFirm.create_agents(model=self, n=n_firms, llm_model=llm_model, api_base=llm_api_base, temperature=llm_temperature, backend=llm_backend)
         else:
             Firm.create_agents(model=self, n=n_firms)
@@ -137,6 +139,9 @@ class LegnickModel(mesa.Model):
             type_a = self.random.sample(self.firms, 7)
             h.type_a_connections = type_a
 
+    @property
+    def timings(self):
+        return self.timer.rows
 
     def step(self):
         self.counter += 1
@@ -151,39 +156,13 @@ class LegnickModel(mesa.Model):
 
             # beginning of month
             # save time of month start
-            self._month_t0 = time.perf_counter()
+            self.timer.start_month()
             # firms:
             # each decide how to set w_f
-            t_wage = time.perf_counter()
-            if self.wage_mode == "llm":
-                asyncio.run(arun_firms(self.firms, "aset_wage", self.max_concurrent,
-                                        max_change_frac=self.wage_max_change_frac))
-            else:
-                self.agents.select(agent_type =Firm).do("set_wages", gamma=self.gamma, delta=self.delta)
-            self._wage_wall_s = time.perf_counter() - t_wage
-            # set employment demand and fire workers from last month
+            self.decisions["wage"].run(self)
             self.agents.select(agent_type=Firm).do("set_employment_and_fire", phi_emp_upper=self.phi_emp_upper, 
                                                     phi_emp_lower=self.phi_emp_lower)
-
-            # set prices
-            if self.pricing_mode == "llm":
-                t_price = time.perf_counter()
-                asyncio.run(arun_firms(self.firms, "aset_price", self.max_concurrent, ld=self.ld,
-                                          phi_price_upper=self.phi_price_upper,
-                                          phi_price_lower=self.phi_price_lower,
-                                          phi_emp_upper=self.phi_emp_upper,
-                                          phi_emp_lower=self.phi_emp_lower))
-                self._pricing_wall_s = time.perf_counter() - t_price
-            else:
-                t_price = time.perf_counter()
-                self.agents.select(agent_type=Firm).do("set_prices_rule", phi_price_upper=self.phi_price_upper, 
-                                                        phi_price_lower=self.phi_price_lower, 
-                                                        ld=self.ld,
-                                                        theta=self.theta,
-                                                        phi_emp_upper=self.phi_emp_upper,
-                                                        vartheta=self.vartheta,
-                                                        phi_emp_lower=self.phi_emp_lower)
-                self._pricing_wall_s = time.perf_counter() - t_price
+            self.decisions["pricing"].run(self)
             
             # households:
             # shuffle once, reuse the same order for every procedure this month start 
@@ -229,39 +208,18 @@ class LegnickModel(mesa.Model):
                     'num_workers': len(f.workers), 'price': f.p_f,
                     'wage': f.w_f, 'inventory': f.i_f, 'demand': f.demand,
                 }
-                if self.pricing_mode == 'llm' and f.price_log:
-                    _, logged_price, reasoning, ok, action, elapsed, input_i_f, input_demand = f.price_log[-1]
-                    snapshot['llm_reasoning'] = reasoning
-                    snapshot['llm_ok'] = ok
-                    snapshot['llm_elapsed'] = elapsed
-                    snapshot['llm_input_inventory'] = input_i_f
-                    snapshot['llm_input_demand'] = input_demand
-                    snapshot['llm_action'] = action
-                if self.wage_mode == "llm" and f.wage_log:
-                    w = f.wage_log[-1]
-                    snapshot['llm_wage_ok'] = w['ok']
-                    snapshot['llm_wage_action'] = w['action']
-                    snapshot['llm_wage_reasoning'] = w['reasoning']
-                    snapshot['llm_wage_elapsed'] = w['elapsed']
-                    snapshot['llm_wage_input_open_position'] = w['open_position']
-                    snapshot['llm_wage_input_months_full'] = w['months_full']
+                for d in self.decisions.values():
+                    snapshot.update(d.snapshot(f))
                 self.firm_snapshots.append(snapshot)
             distribute_all_profits(self)
 
 
             # households:
             # adjust w_h depending on income
-            self.agents.select(agent_type=Household).do("adjust_reservation_wage")
+            self.agents.select(agent_type=Household).do("adjust_reservation_wage", res_wage_cut=self.res_wage_cut)
 
             # calc time 
-            month_wall_s = time.perf_counter() - self._month_t0
-            self.timings.append({
-                'month': month_num,
-                'month_wall_s': month_wall_s,
-                'pricing_wall_s': self._pricing_wall_s,
-                'wage_wall_s': self._wage_wall_s,
-                'other_s': month_wall_s - self._pricing_wall_s - self._wage_wall_s
-            })
+            self.timer.end_month(month_num)
 
 
 
