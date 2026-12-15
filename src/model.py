@@ -100,8 +100,6 @@ class LegnickModel(mesa.Model):
         if "llm" in (pricing_mode, wage_mode) and llm_model is None: 
             raise ValueError("pricing_mode or wage_mode = 'llm' requires llm_model (e.g. 'ollama/llama3.2:3b')")
 
-        if wage_mode not in ("rule", "llm"):
-            raise ValueError(f"unknown wage_mode {wage_mode!r}")
         self.decisions = {"wage": WageDecision(wage_mode),
                           "pricing": PriceDecision(pricing_mode)}
         # data collection
@@ -123,7 +121,7 @@ class LegnickModel(mesa.Model):
 
         # create agents
         Household.create_agents(model=self, n=n_households)
-        if pricing_mode == "llm" or wage_mode == "llm":
+        if any(d.mode == "llm" for d in self.decisions.values()):
             LLMFirm.create_agents(model=self, n=n_firms, llm_model=llm_model, api_base=llm_api_base, temperature=llm_temperature, backend=llm_backend)
         else:
             Firm.create_agents(model=self, n=n_firms)
@@ -210,22 +208,8 @@ class LegnickModel(mesa.Model):
                     'num_workers': len(f.workers), 'price': f.p_f,
                     'wage': f.w_f, 'inventory': f.i_f, 'demand': f.demand,
                 }
-                if self.pricing_mode == 'llm' and f.price_log:
-                    p = f.price_log[-1]
-                    snapshot['llm_pricing_reasoning'] = p['reasoning']
-                    snapshot['llm_pricing_ok'] = p['ok']
-                    snapshot['llm_pricing_elapsed'] = p['elapsed']
-                    snapshot['llm_pricing_input_inventory'] = p['i_f']
-                    snapshot['llm_pricing_input_demand'] = p['demand']
-                    snapshot['llm_pricing_action'] = p['action']
-                if self.wage_mode == "llm" and f.wage_log:
-                    w = f.wage_log[-1]
-                    snapshot['llm_wage_ok'] = w['ok']
-                    snapshot['llm_wage_action'] = w['action']
-                    snapshot['llm_wage_reasoning'] = w['reasoning']
-                    snapshot['llm_wage_elapsed'] = w['elapsed']
-                    snapshot['llm_wage_input_open_position'] = w['open_position']
-                    snapshot['llm_wage_input_months_full'] = w['months_full']
+                for d in self.decisions.values():
+                    snapshot.update(d.snapshot(f))
                 self.firm_snapshots.append(snapshot)
             distribute_all_profits(self)
 
