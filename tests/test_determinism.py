@@ -14,14 +14,14 @@ from tests.fakes import StateFakeLLM
 MONTHS = 12
 
 
-def run(seed, pricing_mode="llm", wage_mode="llm"):
+def run(seed, pricing_mode="llm", wage_mode="llm", months=MONTHS):
     p = dict(PARAMS)
     p.update(n_households=200, n_firms=20, seed=seed, pricing_mode=pricing_mode,
              wage_mode=wage_mode, llm_model="ollama/fake", log_prompts=True)
     m = LegnickModel(**p)
     for f in m.firms:
         f.llm = StateFakeLLM(f, seed=seed)
-    for _ in range(MONTHS * 21):
+    for _ in range(months * 21):
         m.step()
     macro = m.datacollector.get_model_vars_dataframe()
     snaps = pd.DataFrame(m.firm_snapshots)
