@@ -76,13 +76,13 @@ class Household(mesa.Agent):
             # true unmet demand for the day, beyond the 5% tolerance
             self.month_unsatisfied += (demand - 0.05 * og_demand)
 
-    def adjust_reservation_wage(self):
+    def adjust_reservation_wage(self, res_wage_cut):
         """ adjust reservation wage according to last months income"""
         if self.type_b_connection is not None:
             if self.income > self.w_h:
                 self.w_h = self.income
         else:
-            self.w_h = self.w_h * 0.9
+            self.w_h = self.w_h * (1 - res_wage_cut)
 
     def search_connections(self, psi_price, xi, psi_quant):
         if self.random.random() < psi_price:

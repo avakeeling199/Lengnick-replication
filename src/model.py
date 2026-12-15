@@ -63,7 +63,7 @@ class LegnickModel(mesa.Model):
     def __init__(self, n_households, n_firms, seed, alpha, n, ld, chi, gamma, delta, phi_emp_upper, phi_emp_lower, phi_price_lower, 
                 phi_price_upper, vartheta, theta, psi_price, xi, psi_quant, beta, pie, pricing_mode, llm_model=None, llm_api_base=None, 
                 llm_temperature=0.3, llm_backend="direct", max_concurrent=12, log_prompts=False, prompt_variant="strict", price_band=True,
-                wage_mode="rule", wage_max_change_frac=0.5, wage_prompt_variant="default", log_wage_prompts=False):
+                wage_mode="rule", wage_max_change_frac=0.5, wage_prompt_variant="default", log_wage_prompts=False, res_wage_cut=0.1):
         super().__init__(rng=seed)
         self.n_households = n_households
         self.n_firms = n_firms
@@ -95,6 +95,7 @@ class LegnickModel(mesa.Model):
         self.wage_max_change_frac = wage_max_change_frac
         self.wage_prompt_variant = wage_prompt_variant
         self.wage_prompt_log = [] if log_wage_prompts else None
+        self.res_wage_cut = res_wage_cut
 
         if "llm" in (pricing_mode, wage_mode) and llm_model is None: 
             raise ValueError("pricing_mode or wage_mode = 'llm' requires llm_model (e.g. 'ollama/llama3.2:3b')")
@@ -252,7 +253,7 @@ class LegnickModel(mesa.Model):
 
             # households:
             # adjust w_h depending on income
-            self.agents.select(agent_type=Household).do("adjust_reservation_wage")
+            self.agents.select(agent_type=Household).do("adjust_reservation_wage", res_wage_cut=self.res_wage_cut)
 
             # calc time 
             self.timer.end_month(month_num)
