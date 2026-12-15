@@ -338,6 +338,26 @@ class LLMFirm(LLMAgent, Firm):
         self.price_log = []
         self.backend = backend
 
+    async def _llm_decide(self, prompt, response_format, field, current_value, **parse_kw):
+        """Send one decision prompt and parse the reply. Shared by every LLM decision.
+
+        parse_kw is passed straight to parse_llm_response (e.g. lowerbar/upperbar for
+        price, max_change_frac for wage). Returns a dict so callers read fields by name.
+        """
+        start = time.perf_counter()
+        response = await self.llm.agenerate(prompt, response_format=response_format)
+        elapsed = time.perf_counter() - start
+        resp_text = response.choices[0].message.content
+        value, reasoning, ok, action = parse_llm_response(
+            resp_text, current_value=current_value, field=field, **parse_kw)
+        usage = getattr(response, "usage", None)
+        return {
+            "value": value, "reasoning": reasoning, "ok": ok, "action": action,
+            "elapsed": elapsed, "response": resp_text,
+            "prompt_tokens": getattr(usage, "prompt_tokens", None),
+            "completion_tokens": getattr(usage, "completion_tokens", None),
+        }
+
     async def aset_price(self, ld, phi_price_upper, phi_price_lower, phi_emp_upper, phi_emp_lower):
         i_f = self.i_f
         demand = self.demand
@@ -355,34 +375,28 @@ class LLMFirm(LLMAgent, Firm):
         inv_hist = list(self.i_f_history)
         demand_hist = list(self.demand_history)
 
-        start = time.perf_counter()
-        response = await self.llm.agenerate(prompt, response_format=PRICE_RESPONSE_FORMAT)
-        elapsed = time.perf_counter() - start
-        resp_text = response.choices[0].message.content
         band = getattr(self.model, "price_band", True)
-        new_price, reasoning, ok, action = parse_llm_response(
-                                        resp_text, field= "new_price", current_value=p_f, 
-                                        lowerbar=p_f_lowerbar if band else None,
-                                        upperbar=p_f_upperbar if band else None)
-        self.price_log.append({"step": self.model.counter, "new_price": new_price, "reasoning": reasoning, 
-                            "ok": ok, "action": action, "elapsed": elapsed, "i_f": i_f, "demand": demand})
+        r = await self._llm_decide(prompt, PRICE_RESPONSE_FORMAT, "new_price", p_f,
+                                   lowerbar=p_f_lowerbar if band else None,
+                                   upperbar=p_f_upperbar if band else None)
+        new_price = r["value"]
+
+        self.price_log.append({"step": self.model.counter, "new_price": new_price, "reasoning": r["reasoning"],
+                            "ok": r["ok"], "action": r["action"], "elapsed": r["elapsed"], "i_f": i_f, "demand": demand})
         self.demand_history.append(demand)
         self.p_f = new_price
         self.demand = 0
         self.i_f_history.append(self.i_f)
         self.p_f_history.append(self.p_f)
         if getattr(self.model, "prompt_log", None) is not None:
-            usage = getattr(response, "usage", None)
-            prompt_tokens = getattr(usage, "prompt_tokens", None)
-            completion_tokens = getattr(usage, "completion_tokens", None)
             self.model.prompt_log.append({"month": self.model.counter // 21 + 1, "firm_id": self.unique_id, "i_f": i_f,
             "p_f": p_f, "mc_f": mc_f, "demand": demand, "price_hist": price_hist, "demand_hist": demand_hist, 
             "inv_hist": inv_hist, "i_f_lowerbar": i_f_lowerbar, "i_f_upperbar": i_f_upperbar, 
             "p_f_lowerbar": p_f_lowerbar, "p_f_upperbar": p_f_upperbar, "messages": self.llm._build_messages(prompt), 
-            "response": resp_text, "new_price": new_price, "ok": ok, "elapsed": elapsed, 
-            "prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens, "prompt_variant": getattr(self.model, 
-            "prompt_variant", "strict"), "price_band": band})
-        return new_price, ok
+            "response": r["response"], "new_price": new_price, "ok": r["ok"], "elapsed": r["elapsed"], 
+            "prompt_tokens": r["prompt_tokens"], "completion_tokens": r["completion_tokens"],
+            "prompt_variant": getattr(self.model, "prompt_variant", "strict"), "price_band": band})
+        return new_price, r["ok"]
 
     async def aset_wage(self, max_change_frac=0.5):
         if self.w_f <= 0:
@@ -394,18 +408,14 @@ class LLMFirm(LLMAgent, Firm):
         build = WAGE_PROMPT_BUILDERS[getattr(self.model, "wage_prompt_variant", "default")]
         prompt = build(w_f, open_position, months_full)
 
-        start = time.perf_counter()
-        response = await self.llm.agenerate(prompt, response_format=WAGE_RESPONSE_FORMAT)
-        elapsed = time.perf_counter() - start
-        resp_text = response.choices[0].message.content
-
-        new_wage, reasoning, ok, action = parse_llm_response(resp_text, current_value=w_f, field="new_wage",
-                                                    max_change_frac=max_change_frac)
+        r = await self._llm_decide(prompt, WAGE_RESPONSE_FORMAT, "new_wage", w_f,
+                                   max_change_frac=max_change_frac)
+        new_wage = r["value"]
 
         self.w_f = new_wage
-        self.wage_log.append({"step": self.model.counter, "new_wage": new_wage, "reasoning": reasoning, 
-                            "ok": ok, "elapsed": elapsed, "w_f": w_f, "open_position": open_position, 
-                            "months_full": months_full, "action": action})
+        self.wage_log.append({"step": self.model.counter, "new_wage": new_wage, "reasoning": r["reasoning"], 
+                            "ok": r["ok"], "elapsed": r["elapsed"], "w_f": w_f, "open_position": open_position, 
+                            "months_full": months_full, "action": r["action"]})
 
         # unlike the rule, only a vacancy resets this (the rule also resets after a wage cut),
         # so it matches the prompt's "months in a row without an unfilled vacancy"
@@ -416,16 +426,13 @@ class LLMFirm(LLMAgent, Firm):
             self.months_full += 1
 
         if getattr(self.model, "wage_prompt_log", None) is not None:
-            usage = getattr(response, "usage", None)
-            prompt_tokens = getattr(usage, "prompt_tokens", None)
-            completion_tokens = getattr(usage, "completion_tokens", None)
             self.model.wage_prompt_log.append({"month": self.model.counter // 21 + 1, "firm_id": self.unique_id, 
             "w_f": w_f, "open_position": open_position, "months_full": months_full, "messages": self.llm._build_messages(prompt), 
-            "response": resp_text, "new_wage": new_wage, "ok": ok, "action": action, "elapsed": elapsed, 
-            "prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens, "prompt_variant": getattr(self.model, 
-            "wage_prompt_variant", "default")})
+            "response": r["response"], "new_wage": new_wage, "ok": r["ok"], "action": r["action"], "elapsed": r["elapsed"], 
+            "prompt_tokens": r["prompt_tokens"], "completion_tokens": r["completion_tokens"],
+            "prompt_variant": getattr(self.model, "wage_prompt_variant", "default")})
 
-        return new_wage, ok
+        return new_wage, r["ok"]
 
 async def arun_firms(firms, method, max_concurrent, **kwargs):
     """await firm.<<method>(**kwargs) for every firm, at most max_concurrent at a time."""
