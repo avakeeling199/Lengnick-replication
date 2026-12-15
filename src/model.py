@@ -1,9 +1,9 @@
 import mesa
 import statistics
-from src.agents import Household, Firm, arun_firms, LLMFirm
+from src.agents import Household, Firm, LLMFirm
 from src.timing import MonthTimer
-import asyncio
-import time
+from src.decisions.price import PriceDecision
+from src.decisions.wage import WageDecision
 
 def distribute_all_profits(model):
     profits = sum(f.m_f for f in model.firms)
@@ -102,6 +102,8 @@ class LegnickModel(mesa.Model):
 
         if wage_mode not in ("rule", "llm"):
             raise ValueError(f"unknown wage_mode {wage_mode!r}")
+        self.decisions = {"wage": WageDecision(wage_mode),
+                          "pricing": PriceDecision(pricing_mode)}
         # data collection
         self.datacollector = mesa.DataCollector(
         model_reporters={
@@ -159,33 +161,10 @@ class LegnickModel(mesa.Model):
             self.timer.start_month()
             # firms:
             # each decide how to set w_f
-            with self.timer.phase("wage"):
-                if self.wage_mode == "llm":
-                    asyncio.run(arun_firms(self.firms, "aset_wage", self.max_concurrent,
-                                            max_change_frac=self.wage_max_change_frac))
-                else:
-                    self.agents.select(agent_type =Firm).do("set_wages", gamma=self.gamma, delta=self.delta)
-                # set employment demand and fire workers from last month
-                self.agents.select(agent_type=Firm).do("set_employment_and_fire", phi_emp_upper=self.phi_emp_upper, 
-                                                        phi_emp_lower=self.phi_emp_lower)
-
-            # set prices
-            with self.timer.phase("pricing"):
-                if self.pricing_mode == "llm":
-                    asyncio.run(arun_firms(self.firms, "aset_price", self.max_concurrent, ld=self.ld,
-                                            phi_price_upper=self.phi_price_upper,
-                                            phi_price_lower=self.phi_price_lower,
-                                            phi_emp_upper=self.phi_emp_upper,
-                                            phi_emp_lower=self.phi_emp_lower))
-                else:
-                    self.agents.select(agent_type=Firm).do("set_prices_rule", phi_price_upper=self.phi_price_upper, 
-                                                            phi_price_lower=self.phi_price_lower, 
-                                                            ld=self.ld,
-                                                            theta=self.theta,
-                                                            phi_emp_upper=self.phi_emp_upper,
-                                                            vartheta=self.vartheta,
-                                                            phi_emp_lower=self.phi_emp_lower)
-
+            self.decisions["wage"].run(self)
+            self.agents.select(agent_type=Firm).do("set_employment_and_fire", phi_emp_upper=self.phi_emp_upper, 
+                                                    phi_emp_lower=self.phi_emp_lower)
+            self.decisions["pricing"].run(self)
             
             # households:
             # shuffle once, reuse the same order for every procedure this month start 
