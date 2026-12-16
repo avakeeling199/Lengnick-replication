@@ -54,9 +54,16 @@ out = path.replace('.csv', f'_cycles{suffix}.png')
 plt.savefig(out, dpi=150)
 print(f"Wrote {out}")
 
+# first positive hump after the ACF has dipped below zero (a point higher than both neighbours
+# is fooled by small wiggles, e.g. at the bottom of the first trough)
 acf_arr = np.array(acf)
-peaks = [k for k in range(2, max_lag) if acf_arr[k] > acf_arr[k-1] and acf_arr[k] > acf_arr[k+1]]
-if peaks:
-    print(f"First ACF peak after lag 0 at lag = {peaks[0]} months (~{peaks[0]/12:.1f} years) -- rough cycle-period estimate")
+below = np.where(acf_arr < 0)[0]
+above = np.where(acf_arr[below[0]:] > 0)[0] if len(below) else []
+if len(above):
+    start = below[0] + above[0]
+    after = np.where(acf_arr[start:] < 0)[0]
+    end = start + after[0] if len(after) else len(acf_arr)
+    peak = int(start + np.argmax(acf_arr[start:end]))
+    print(f"First ACF peak after lag 0 at lag = {peak} months (~{peak/12:.1f} years) -- rough cycle-period estimate")
 else:
     print("No clear ACF peak found within max_lag -- try increasing max_lag in the script")
