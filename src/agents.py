@@ -76,13 +76,13 @@ class Household(mesa.Agent):
             # true unmet demand for the day, beyond the 5% tolerance
             self.month_unsatisfied += (demand - 0.05 * og_demand)
 
-    def adjust_reservation_wage(self):
+    def adjust_reservation_wage(self, res_wage_cut):
         """ adjust reservation wage according to last months income"""
         if self.type_b_connection is not None:
             if self.income > self.w_h:
                 self.w_h = self.income
         else:
-            self.w_h = self.w_h * 0.9
+            self.w_h = self.w_h * (1 - res_wage_cut)
 
     def search_connections(self, psi_price, xi, psi_quant):
         if self.random.random() < psi_price:
@@ -173,7 +173,6 @@ class Firm(mesa.Agent):
         self.i_f_history = deque(maxlen=3)
         self.p_f_history = deque(maxlen=3)
         self.demand_history = deque(maxlen=3) # added histories for the llm prompt
-        self.price_log = [] 
 
     def produce(self, ld):
         """produce goods"""
@@ -343,7 +342,29 @@ class LLMFirm(LLMAgent, Firm):
         #swap in now so that LLMAgent doesnt overwrite
         self.llm = SamplingModuleLLM(llm_model=llm_model, api_base=api_base, temperature=temperature)
         self.wage_log = []
+        self.price_log = []
         self.backend = backend
+
+    async def _llm_decide(self, prompt, response_format, field, current_value, **parse_kw):
+        """Send one decision prompt and parse the reply. Shared by every LLM decision.
+
+        parse_kw is passed straight to parse_llm_response (e.g. lowerbar/upperbar for
+        price, max_change_frac for wage). Returns a dict so callers read fields by name.
+        """
+        start = time.perf_counter()
+        seed = self.model.request_seed(self.unique_id, field.removeprefix("new_")) # "price" or "wage"
+        response = await self.llm.agenerate(prompt, response_format=response_format, seed=seed)
+        elapsed = time.perf_counter() - start
+        resp_text = response.choices[0].message.content
+        value, reasoning, ok, action = parse_llm_response(
+            resp_text, current_value=current_value, field=field, **parse_kw)
+        usage = getattr(response, "usage", None)
+        return {
+            "value": value, "reasoning": reasoning, "ok": ok, "action": action,
+            "elapsed": elapsed, "response": resp_text, "seed": seed,
+            "prompt_tokens": getattr(usage, "prompt_tokens", None),
+            "completion_tokens": getattr(usage, "completion_tokens", None),
+        }
 
     async def aset_price(self, ld, phi_price_upper, phi_price_lower, phi_emp_upper, phi_emp_lower):
         i_f = self.i_f
@@ -362,34 +383,28 @@ class LLMFirm(LLMAgent, Firm):
         inv_hist = list(self.i_f_history)
         demand_hist = list(self.demand_history)
 
-        start = time.perf_counter()
-        seed = self.model.request_seed(self.unique_id, "price")
-        response = await self.llm.agenerate(prompt, response_format=PRICE_RESPONSE_FORMAT, seed=seed)
-        elapsed = time.perf_counter() - start
-        resp_text = response.choices[0].message.content
         band = getattr(self.model, "price_band", True)
-        new_price, reasoning, ok, action = parse_llm_response(
-                                        resp_text, field= "new_price", current_value=p_f, 
-                                        lowerbar=p_f_lowerbar if band else None,
-                                        upperbar=p_f_upperbar if band else None)
-        self.price_log.append((self.model.counter, new_price, reasoning, ok, action, elapsed, i_f, demand))
+        r = await self._llm_decide(prompt, PRICE_RESPONSE_FORMAT, "new_price", p_f,
+                                   lowerbar=p_f_lowerbar if band else None,
+                                   upperbar=p_f_upperbar if band else None)
+        new_price = r["value"]
+
+        self.price_log.append({"step": self.model.counter, "new_price": new_price, "reasoning": r["reasoning"],
+                            "ok": r["ok"], "action": r["action"], "elapsed": r["elapsed"], "i_f": i_f, "demand": demand})
         self.demand_history.append(demand)
         self.p_f = new_price
         self.demand = 0
         self.i_f_history.append(self.i_f)
         self.p_f_history.append(self.p_f)
         if getattr(self.model, "prompt_log", None) is not None:
-            usage = getattr(response, "usage", None)
-            prompt_tokens = getattr(usage, "prompt_tokens", None)
-            completion_tokens = getattr(usage, "completion_tokens", None)
             self.model.prompt_log.append({"month": self.model.counter // 21 + 1, "firm_id": self.unique_id, "i_f": i_f,
             "p_f": p_f, "mc_f": mc_f, "demand": demand, "price_hist": price_hist, "demand_hist": demand_hist, 
             "inv_hist": inv_hist, "i_f_lowerbar": i_f_lowerbar, "i_f_upperbar": i_f_upperbar, 
             "p_f_lowerbar": p_f_lowerbar, "p_f_upperbar": p_f_upperbar, "messages": self.llm._build_messages(prompt), 
-            "response": resp_text, "new_price": new_price, "ok": ok, "elapsed": elapsed, 
-            "prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens, "prompt_variant": getattr(self.model,
-            "prompt_variant", "strict"), "price_band": band, "seed": seed})
-        return new_price, ok
+            "response": r["response"], "new_price": new_price, "ok": r["ok"], "elapsed": r["elapsed"], 
+            "prompt_tokens": r["prompt_tokens"], "completion_tokens": r["completion_tokens"],
+            "prompt_variant": getattr(self.model, "prompt_variant", "strict"), "price_band": band, "seed": r["seed"]})
+        return new_price, r["ok"]
 
     async def aset_wage(self, max_change_frac=0.5):
         if self.w_f <= 0:
@@ -406,19 +421,14 @@ class LLMFirm(LLMAgent, Firm):
                         last_profit=self.last_profit, last_reserve=self.last_reserve,
                         unemployment=1 - employed / len(self.model.Households))
 
-        start = time.perf_counter()
-        seed = self.model.request_seed(self.unique_id, "wage")
-        response = await self.llm.agenerate(prompt, response_format=WAGE_RESPONSE_FORMAT, seed=seed)
-        elapsed = time.perf_counter() - start
-        resp_text = response.choices[0].message.content
-
-        new_wage, reasoning, ok, action = parse_llm_response(resp_text, current_value=w_f, field="new_wage",
-                                                    max_change_frac=max_change_frac)
+        r = await self._llm_decide(prompt, WAGE_RESPONSE_FORMAT, "new_wage", w_f,
+                                   max_change_frac=max_change_frac)
+        new_wage = r["value"]
 
         self.w_f = new_wage
-        self.wage_log.append({"step": self.model.counter, "new_wage": new_wage, "reasoning": reasoning, 
-                            "ok": ok, "elapsed": elapsed, "w_f": w_f, "open_position": open_position, 
-                            "months_full": months_full, "action": action})
+        self.wage_log.append({"step": self.model.counter, "new_wage": new_wage, "reasoning": r["reasoning"], 
+                            "ok": r["ok"], "elapsed": r["elapsed"], "w_f": w_f, "open_position": open_position, 
+                            "months_full": months_full, "action": r["action"]})
 
         # unlike the rule, only a vacancy resets this (the rule also resets after a wage cut),
         # so it matches the prompt's "months in a row without an unfilled vacancy"
@@ -429,16 +439,13 @@ class LLMFirm(LLMAgent, Firm):
             self.months_full += 1
 
         if getattr(self.model, "wage_prompt_log", None) is not None:
-            usage = getattr(response, "usage", None)
-            prompt_tokens = getattr(usage, "prompt_tokens", None)
-            completion_tokens = getattr(usage, "completion_tokens", None)
             self.model.wage_prompt_log.append({"month": self.model.counter // 21 + 1, "firm_id": self.unique_id, 
             "w_f": w_f, "open_position": open_position, "months_full": months_full, "messages": self.llm._build_messages(prompt), 
-            "response": resp_text, "new_wage": new_wage, "ok": ok, "action": action, "elapsed": elapsed, 
-            "prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens, "prompt_variant": getattr(self.model, 
-            "wage_prompt_variant", "default"), "seed": seed})
+            "response": r["response"], "new_wage": new_wage, "ok": r["ok"], "action": r["action"], "elapsed": r["elapsed"], 
+            "prompt_tokens": r["prompt_tokens"], "completion_tokens": r["completion_tokens"],
+            "prompt_variant": getattr(self.model, "wage_prompt_variant", "default"), "seed": r["seed"]})
 
-        return new_wage, ok
+        return new_wage, r["ok"]
 
 async def arun_firms(firms, method, max_concurrent, **kwargs):
     """await firm.<<method>(**kwargs) for every firm, at most max_concurrent at a time."""

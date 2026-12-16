@@ -58,13 +58,16 @@ def window_stats(snap, run, lo, hi, args):
         "employment": r.Employment.mean(),
         "unsat. demand %": r.UnsatisfiedDemandPct.mean(),
     }
-    if "llm_ok" in s.columns:
-        stats["LLM ok %"] = 100 * s.llm_ok.astype(bool).mean()
+    if "llm_pricing_ok" in s.columns:
+        stats["LLM ok %"] = 100 * s.llm_pricing_ok.astype(bool).mean()
     return stats
 
 
 def check_folder(folder, args):
     snap = pd.read_csv(os.path.join(folder, "snap.csv"))
+    OLD_PRICE_COLS = ("llm_ok", "llm_action", "llm_reasoning", "llm_elapsed",
+                  "llm_input_inventory", "llm_input_demand")
+    snap = snap.rename(columns={c: c.replace("llm_", "llm_pricing_", 1) for c in OLD_PRICE_COLS})
     # run.csv has one row per DAY (21 per month): keep the last day of each month
     run = pd.read_csv(os.path.join(folder, "run.csv"), index_col=0).iloc[20::21].copy()
     run["month"] = range(1, len(run) + 1)

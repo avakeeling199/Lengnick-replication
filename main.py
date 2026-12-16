@@ -72,6 +72,8 @@ def main():
                         help='what prompt you would like to use for the llm wage decision rule')
     parser.add_argument('--wage-prompt-log', type=str, default=None, 
                         help='whether you would like to log the prompts for the llm wage decision function')
+    parser.add_argument('--res-wage-cut', type=float, default=PARAMS["res_wage_cut"],
+                        help='fraction an unemployed household cuts its reservation wage by each month (paper: 0.1)')
 
     args = parser.parse_args()
     if args.max_concurrent < 1:
@@ -84,6 +86,8 @@ def main():
         parser.error('invalid --wage-max-change. please choose a value between 0 and 1')
     if args.wage_prompt_log and args.wage_mode == 'rule' and not args.resume_from:
         parser.error('--wage-prompt-log needs --wage-mode llm')
+    if not 0 <= args.res_wage_cut < 1:
+        parser.error('--res-wage-cut not between 0 and 1')
 
     for path in (args.out, args.firm_snapshots, args.timings, args.prompt_log, args.wage_prompt_log):
         ensure_parent_dir(path)
@@ -113,6 +117,8 @@ def main():
             model.wage_prompt_log = None
         elif getattr(model, "wage_prompt_log", None) is None:
             model.wage_prompt_log = [] # resuming a run that wasnt logging: start logging now 
+        if not hasattr(model, "res_wage_cut"):
+            model.res_wage_cut = PARAMS["res_wage_cut"]
     else:
         model_params = dict(PARAMS)
         model_params['n_households'] = args.n_households
@@ -131,6 +137,7 @@ def main():
         model_params['wage_max_change_frac'] = args.wage_max_change        
         model_params['wage_prompt_variant'] = args.wage_prompt_variant
         model_params['log_wage_prompts'] = args.wage_prompt_log is not None
+        model_params['res_wage_cut'] = args.res_wage_cut
         model = LegnickModel(**model_params)
 
     checkpoint_path = os.path.splitext(args.out)[0] + "_checkpoint.pkl"
