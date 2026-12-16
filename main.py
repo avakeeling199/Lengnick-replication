@@ -47,6 +47,9 @@ def main():
                         "or http://<node>:11434 on the cluster (default: LiteLLM picks based on the model)")
     parser.add_argument('--llm-temperature', type=float, default=0.3,
                         help='sampling temperature for LLM calls (default=0.3)')
+    parser.add_argument('--llm-seed', type=int, default=None,
+                        help='base sampling seed for LLM requests; same value = same LLM draws '
+                        '(default: none, every run gets fresh LLM randomness)')
     parser.add_argument('--resume-from', type=str, default=None,
                         help='path to a checkpoint .pkl to resume from')
     parser.add_argument('--max-concurrent', type=int, default=12, 
@@ -102,6 +105,10 @@ def main():
                 if hasattr(firm, "llm"):
                     firm.llm.api_base = args.llm_api_base
             print(f"LLM requests now go to {args.llm_api_base}")
+        saved_seed = getattr(model, "llm_seed", None)
+        if args.llm_seed != saved_seed:
+            # a different seed after resuming would silently mix two streams of LLM draws in one run
+            parser.error(f"--llm-seed {args.llm_seed} does not match the checkpoint's {saved_seed}")
         if not args.prompt_log:
             model.prompt_log = None # stop collecting prompts we wont write out
         elif getattr(model, "prompt_log", None) is None:
@@ -121,6 +128,7 @@ def main():
         model_params['llm_model'] = args.llm_model
         model_params['llm_temperature'] = args.llm_temperature
         model_params['llm_api_base'] = args.llm_api_base
+        model_params['llm_seed'] = args.llm_seed
         model_params['max_concurrent'] = args.max_concurrent
         model_params['log_prompts'] = args.prompt_log is not None
         model_params['prompt_variant'] = args.prompt_variant

@@ -18,7 +18,9 @@ Panels (monthly values by default; --smooth N plots a rolling mean over N months
   wage decision (rule or LLM) chose. wage_prompts.jsonl has the LLM's own decisions.
 
 Colour = model; line style = which decisions the LLM made (solid prices, dashed wages,
-dotted both), read from the folder name (..._wage, ..._both; GH200 runs end in _gh200).
+dotted both; with a non-default wage prompt, dash-dot for wages and dash-dot-dot for both),
+read from the folder name (..._wage, ..._both,
+then the wage prompt variant if not default, e.g. ..._wage_info; GH200 runs end in _gh200).
 
 Works on unfinished runs too (run.csv and snap.csv are rewritten every 100 months).
 
@@ -28,6 +30,7 @@ Example:
 """
 import argparse
 import os
+import re
 import sys
 
 import matplotlib
@@ -38,7 +41,7 @@ import pandas as pd
 
 # reuse the benchmark figures' colours and style, so each model keeps its colour everywhere
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "benchmark"))
-from analyse import MODEL_COLOURS, STYLE  # noqa: E402
+from analyse import MODEL_COLOURS, PALETTE, STYLE  # noqa: E402
 
 RULE_COLOUR = "#52514e"
 DECISION_STYLES = {"prices": "-", "wages": "--", "prices + wages": ":"}
@@ -57,8 +60,12 @@ def run_info(folder):
         return model, None, "rule"
     tags = rest.split("_")
     decided = "prices + wages" if "both" in tags else "wages" if "wage" in tags else "prices"
+    # anything else after the decision tag is a wage prompt variant, e.g. ..._wage_info_gh200
+    known = {"band", "noband", "wage", "both", "gh200"}
+    variant = [t for t in tags[1:] if t not in known and not re.fullmatch(r"m\d+", t)]
+    what = f"{decided}: {'+'.join(variant)} prompt" if variant else decided
     extra = ", GH200" if "gh200" in tags else ""
-    return model, decided, f"{model} ({decided}{extra})"
+    return model, decided, f"{model} ({what}{extra})"
 
 
 def monthly_series(folder, ld, inv_lower, active_only, n_households):
@@ -133,10 +140,22 @@ def main():
 
     with plt.rc_context(STYLE):
         fig, axes = plt.subplots(5, 2, figsize=(11, 14), sharex=True)
+        used = set()
+        labels = [run_info(f)[2] for f in args.folders]
         for folder in args.folders:
             model, decided, label = run_info(folder)
+            if labels.count(label) > 1:   # several seeds of the same setup: say which seed
+                seed = re.search(r"_seed(\d+)", os.path.basename(os.path.normpath(folder)))
+                label = label.replace(")", f", seed {seed.group(1)})") if label.endswith(")") \
+                    else f"{label} (seed {seed.group(1)})"
             colour = RULE_COLOUR if model == "rule" else MODEL_COLOURS.get(model)
+            if colour in used:   # same model already plotted: give this run its own colour
+                spare = [c for c in PALETTE if c not in used]
+                colour = min(spare, key=lambda c: c in MODEL_COLOURS.values())   # non-model colours first
+            used.add(colour)
             style = DECISION_STYLES.get(decided, "-")
+            if "prompt" in label.split("(")[-1]:   # a non-default wage prompt: dash-dot(-dot)
+                style = (0, (6, 2, 1, 2, 1, 2)) if decided == "prices + wages" else "-."
             df = monthly_series(folder, args.ld, args.inv_lower, args.active_only, args.n_households)
             print(f"{label}: {int(df.index.max())} months")
             sm = df.rolling(args.smooth, min_periods=1).mean()

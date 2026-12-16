@@ -164,6 +164,10 @@ class Firm(mesa.Agent):
         self.open_position = False #open position boolean so there can be only one 
         #self.n_positions = 10 - dont need this anymore
         self.months_full = 0
+        self.last_wage_bill = None # wages paid last month (for the wage prompt)
+        self.paid_in_full = None # could it afford them? False = forced to wage cut
+        self.last_profit = None # money paid out to owners last month
+        self.last_reserve = None # buffer held back for future wages
         self.demand = 1
         self.to_fire = [] # workers that are being fired next month
         self.i_f_history = deque(maxlen=3)
@@ -185,9 +189,11 @@ class Firm(mesa.Agent):
         self.buffer = 0
         #guard for if 0 work=ers in firm
         if len(self.workers) == 0:
+            self.last_wage_bill, self.paid_in_full = 0.0, True
             return
         l_f = len(self.workers)
         if self.m_f >= self.w_f * l_f:
+            self.last_wage_bill, self.paid_in_full = self.w_f * l_f, True
             for h in self.workers:
                 self.m_f -= self.w_f
                 h.m_h += self.w_f
@@ -195,6 +201,7 @@ class Firm(mesa.Agent):
                 h.income = self.w_f
         else:
             new_wage = self.m_f / l_f
+            self.last_wage_bill, self.paid_in_full = self.m_f, False
             for h in self.workers:
                 self.m_f -= new_wage
                 h.m_h += new_wage
@@ -345,7 +352,8 @@ class LLMFirm(LLMAgent, Firm):
         price, max_change_frac for wage). Returns a dict so callers read fields by name.
         """
         start = time.perf_counter()
-        response = await self.llm.agenerate(prompt, response_format=response_format)
+        seed = self.model.request_seed(self.unique_id, field.removeprefix("new_")) # "price" or "wage"
+        response = await self.llm.agenerate(prompt, response_format=response_format, seed=seed)
         elapsed = time.perf_counter() - start
         resp_text = response.choices[0].message.content
         value, reasoning, ok, action = parse_llm_response(
@@ -353,7 +361,7 @@ class LLMFirm(LLMAgent, Firm):
         usage = getattr(response, "usage", None)
         return {
             "value": value, "reasoning": reasoning, "ok": ok, "action": action,
-            "elapsed": elapsed, "response": resp_text,
+            "elapsed": elapsed, "response": resp_text, "seed": seed,
             "prompt_tokens": getattr(usage, "prompt_tokens", None),
             "completion_tokens": getattr(usage, "completion_tokens", None),
         }
@@ -395,7 +403,7 @@ class LLMFirm(LLMAgent, Firm):
             "p_f_lowerbar": p_f_lowerbar, "p_f_upperbar": p_f_upperbar, "messages": self.llm._build_messages(prompt), 
             "response": r["response"], "new_price": new_price, "ok": r["ok"], "elapsed": r["elapsed"], 
             "prompt_tokens": r["prompt_tokens"], "completion_tokens": r["completion_tokens"],
-            "prompt_variant": getattr(self.model, "prompt_variant", "strict"), "price_band": band})
+            "prompt_variant": getattr(self.model, "prompt_variant", "strict"), "price_band": band, "seed": r["seed"]})
         return new_price, r["ok"]
 
     async def aset_wage(self, max_change_frac=0.5):
@@ -406,7 +414,12 @@ class LLMFirm(LLMAgent, Firm):
         months_full = self.months_full
 
         build = WAGE_PROMPT_BUILDERS[getattr(self.model, "wage_prompt_variant", "default")]
-        prompt = build(w_f, open_position, months_full)
+        employed = sum(len(f.workers) for f in self.model.firms)
+        prompt = build(w_f, open_position, months_full,
+                        firm_workers=len(self.workers),
+                        last_wage_bill=self.last_wage_bill, paid_in_full=self.paid_in_full,
+                        last_profit=self.last_profit, last_reserve=self.last_reserve,
+                        unemployment=1 - employed / len(self.model.Households))
 
         r = await self._llm_decide(prompt, WAGE_RESPONSE_FORMAT, "new_wage", w_f,
                                    max_change_frac=max_change_frac)
@@ -430,7 +443,7 @@ class LLMFirm(LLMAgent, Firm):
             "w_f": w_f, "open_position": open_position, "months_full": months_full, "messages": self.llm._build_messages(prompt), 
             "response": r["response"], "new_wage": new_wage, "ok": r["ok"], "action": r["action"], "elapsed": r["elapsed"], 
             "prompt_tokens": r["prompt_tokens"], "completion_tokens": r["completion_tokens"],
-            "prompt_variant": getattr(self.model, "wage_prompt_variant", "default")})
+            "prompt_variant": getattr(self.model, "wage_prompt_variant", "default"), "seed": r["seed"]})
 
         return new_wage, r["ok"]
 
