@@ -1,3 +1,5 @@
+from src.config import PARAMS
+
 PRICE_RESPONSE_FORMAT = {
     "type": "json_schema",
     "json_schema": {
@@ -241,9 +243,63 @@ def build_wage_prompt_info(w_f, open_position, months_full, firm_workers=None, l
     return (WAGE_GOAL_AND_MARKET + _wage_state(w_f, open_position, months_full, firm_workers)
             + extra + "\n" + WAGE_RESPONSE_INSTRUCTIONS)
 
+def _wage_rule_numbers():
+    """The Lengnick wage rule's parameters, so the prompt text always matches the config."""
+    return 100 * PARAMS["delta"], PARAMS["gamma"]   # 1.9 (%), 24 (months)
+
+
+def build_wage_rule_context_prompt(w_f, open_position, months_full, n_workers=None, **_):
+    """Goal and facts, plus the wage rule described as what other firms commonly do (optional)."""
+    step, gamma = _wage_rule_numbers()
+    context = (
+        "Context: many firms in this economy use a simple rule of thumb. When a vacancy "
+        f"goes unfilled they raise their wage by a random amount of up to {step:.1f}%. "
+        f"After {gamma} months in a row without an unfilled vacancy they lower it by up to "
+        f"{step:.1f}%. Otherwise they keep it. You may follow this rule, adapt it, or "
+        "ignore it if you think a different wage serves your goal better.\n\n"
+    )
+    return (WAGE_GOAL_AND_MARKET + context
+            + _wage_state(w_f, open_position, months_full, n_workers)
+            + "\n" + WAGE_RESPONSE_INSTRUCTIONS)
+
+
+def build_wage_strict_prompt(w_f, open_position, months_full, n_workers=None, **_):
+    """Role, explicit guidance on reading the signals, thresholds and step size (like the strict price prompt)."""
+    step, gamma = _wage_rule_numbers()
+    return (
+        "You are the wage manager for a firm in a simple closed economy. Each month you "
+        "decide whether to raise, lower, or hold the wage you pay each worker, based on "
+        "whether you can fill your vacancies. The same wage applies to your current "
+        "workers and to anyone you hire.\n\n"
+        "How to read an unfilled vacancy: a job seeker takes your vacancy only if your wage "
+        "is at least their reservation wage. If your vacancy went unfilled, your wage is "
+        "BELOW what the available job seekers will accept -- that is a signal to RAISE "
+        "your wage, not lower it. Lowering the wage makes a vacancy harder to fill, not "
+        "easier.\n\n"
+        "How to read a long run without vacancies: if you have filled every vacancy for "
+        "many months in a row, you are likely paying more than you need to attract "
+        "workers. Wages are your main cost, so that is a signal you can LOWER your wage.\n\n"
+        "Changing your wage is not free in practice: workers dislike pay cuts and may "
+        "look for other jobs, and frequent changes make it harder to plan. Only raise or "
+        "lower when the evidence clearly justifies it. If the evidence is mixed, hold "
+        "your wage.\n\n"
+        f"Size the change to match the evidence: wage moves are usually small, a few "
+        f"percent at most (firms here typically move by up to {step:.1f}%). Don't default "
+        "to the same fixed step every time.\n\n"
+        + _wage_state(w_f, open_position, months_full, n_workers)
+        + f"- Thresholds: an unfilled vacancy is a signal to raise. {gamma} or more months "
+        "in a row without an unfilled vacancy is a signal to lower. In between, the "
+        "vacancy record alone does not justify a change.\n"
+        + "\n" + WAGE_RESPONSE_INSTRUCTIONS
+    )
+
+
 WAGE_PROMPT_BUILDERS = {
-    "default": build_wage_prompt,
+    "default": build_wage_prompt,          # goal and facts only (the wage version of goal_state)
+    "goal_state": build_wage_prompt,       # same prompt under the price name, so variants line up
     "info": build_wage_prompt_info,
+    "rule_context": build_wage_rule_context_prompt,
+    "strict": build_wage_strict_prompt,
 }
 
 PROMPT_BUILDERS = {
